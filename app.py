@@ -145,6 +145,11 @@ with st.form("product_form", clear_on_submit=True):
 # SHOPPING CART
 # ==========================================
 
+
+# ==========================================
+# SHOPPING CART
+# ==========================================
+
 st.divider()
 st.header("Shopping Cart")
 
@@ -162,12 +167,21 @@ if cart:
 
     for index, item in enumerate(cart):
 
-        st.markdown(f"**{index + 1}. {item['name']}**")
-        st.write(f"Quantity: {item['quantity']}")
-        st.write(f"Price per item: PKR {item['price']:,.2f}")
-        st.write(f"Total price: PKR {item['total_price']:,.2f}")
+        with st.expander(
+            f"{index + 1}. {item['name']}",
+            expanded=False
+        ):
 
-        st.divider()
+            st.write(f"**Item Name:** {item['name']}")
+            st.write(f"**Quantity:** {item['quantity']}")
+            st.write(
+                f"**Price per Item:** PKR {item['price']:,.2f}"
+            )
+            st.write(
+                f"**Total Price:** PKR {item['total_price']:,.2f}"
+            )
+
+    st.divider()
 
     st.metric("Total Quantity", total_quantity)
 
@@ -176,9 +190,7 @@ if cart:
         f"PKR {total_amount:,.2f}"
     )
 
-    # ======================================
     # REMOVE ITEMS
-    # ======================================
 
     if st.session_state["current_receipt"] is None:
 
@@ -197,9 +209,7 @@ if cart:
             st.session_state["cart_items"] = []
             st.rerun()
 
-    # ======================================
     # PAYMENT DETAILS
-    # ======================================
 
     if st.session_state["current_receipt"] is None:
 
@@ -231,7 +241,6 @@ if cart:
                 st.success(
                     f"Change: PKR {change:,.2f}"
                 )
-
             else:
                 st.warning(
                     f"Remaining: PKR "
@@ -253,33 +262,23 @@ if cart:
             received_amount = total_amount
             change = 0.0
 
-        # ==================================
-        # GENERATE RECEIPT AND SAVE SALE
-        # ==================================
-
         if st.button(
             "Generate Receipt",
             use_container_width=True
         ):
 
             if payment_method == "Cash":
-
-                if received_amount < total_amount:
-                    st.error("Insufficient cash received.")
-
-                else:
-                    payment_valid = True
-
+                payment_valid = received_amount >= total_amount
             else:
                 payment_valid = card_confirmed
 
-                if not payment_valid:
-                    st.error("Please confirm completed card payment.")
+            if not payment_valid:
 
-            if payment_method == "Cash":
-                payment_valid = received_amount >= total_amount
+                st.error(
+                    "Please complete the payment before generating the receipt."
+                )
 
-            if payment_valid:
+            else:
 
                 now = datetime.datetime.now(
                     ZoneInfo("Asia/Karachi")
@@ -312,9 +311,9 @@ if cart:
                     st.rerun()
 
                 except OSError:
-                    st.error("Unable to save the sale. Please try again.")
-
-
+                    st.error(
+                        "Unable to save the sale. Please try again."
+                    )
 # ==========================================
 # PRINT RECEIPT
 # ==========================================

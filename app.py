@@ -79,9 +79,13 @@ st.markdown("""
 
 @st.cache_resource
 def connect_supabase():
+    supabase_url = st.secrets["SUPABASE_URL"].strip().rstrip("/")
+
+    supabase_key = st.secrets["SUPABASE_KEY"].strip()
+
     return create_client(
-        st.secrets["SUPABASE_URL"],
-        st.secrets["SUPABASE_KEY"]
+        supabase_url,
+        supabase_key
     )
 
 

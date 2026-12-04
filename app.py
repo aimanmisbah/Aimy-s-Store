@@ -3,33 +3,100 @@ import streamlit as st
 from supabase import create_client
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from decimal import Decimal, InvalidOperation
-import secrets
+import uuid
 import csv
 import io
-import json
-import textwrap
 
-
-# ============================================================
+# =========================================================
 # PAGE CONFIGURATION
-# ============================================================
+# =========================================================
 
 st.set_page_config(
-    page_title="Aimy's Store",
+    page_title="Al Rehman Traders",
     page_icon="🛒",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
-PKT = ZoneInfo("Asia/Karachi")
-STORE_NAME = "Aimy's Store"
-RECEIPT_WIDTH = 42
+TIMEZONE = ZoneInfo("Asia/Karachi")
 
 
-# ============================================================
+# =========================================================
+# CUSTOM DESIGN
+# =========================================================
+
+st.markdown("""
+<style>
+    .main {
+        background-color: #f7f8fa;
+    }
+
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+    }
+
+    .main-title {
+        font-size: 34px;
+        font-weight: 800;
+        color: #173b35;
+        margin-bottom: 0;
+    }
+
+    .subtitle {
+        color: #64748b;
+        font-size: 15px;
+        margin-top: 4px;
+        margin-bottom: 25px;
+    }
+
+    div[data-testid="stMetric"] {
+        background: white;
+        padding: 18px;
+        border-radius: 12px;
+        border: 1px solid #e5e7eb;
+    }
+
+    div.stButton > button {
+        border-radius: 8px;
+        font-weight: 600;
+        min-height: 42px;
+    }
+
+    div[data-testid="stForm"] {
+        background: white;
+        padding: 18px;
+        border-radius: 12px;
+        border: 1px solid #e5e7eb;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+
+# =========================================================
+# SUPABASE CONNECTION
+# =========================================================
+
+@st.cache_resource
+def connect_supabase():
+    return create_client(
+        st.secrets["SUPABASE_URL"],
+        st.secrets["SUPABASE_KEY"]
+    )
+
+
+try:
+    supabase = connect_supabase()
+
+except Exception as error:
+    st.error("Unable to connect to Supabase.")
+    st.caption(str(error))
+    st.stop()
+
+
+# =========================================================
 # SESSION STATE
-# ============================================================
+# =========================================================
 
 if "cart_items" not in st.session_state:
     st.session_state["cart_items"] = []
@@ -37,1056 +104,811 @@ if "cart_items" not in st.session_state:
 if "current_receipt" not in st.session_state:
     st.session_state["current_receipt"] = None
 
-if "sale_cycle" not in st.session_state:
-    st.session_state["sale_cycle"] = 0
+if "billing_type" not in st.session_state:
+    st.session_state["billing_type"] = "Retail"
 
 
-# ============================================================
-# SUPABASE CONNECTION
-# ============================================================
-
-@st.cache_resource
-def get_supabase_client(url, key):
-    return create_client(url, key)
-
-
-try:
-    supabase_url = st.secrets["SUPABASE_URL"]
-    supabase_key = st.secrets["SUPABASE_KEY"]
-
-    supabase = get_supabase_client(supabase_url, supabase_key)
-
-except Exception:
-    st.error(
-        "Supabase connection details are missing or incorrect. "
-        "Please check SUPABASE_URL and SUPABASE_KEY in "
-        "Streamlit Cloud → Manage app → Settings → Secrets."
-    )
-    st.stop()
-
-
-# ============================================================
+# =========================================================
 # HELPER FUNCTIONS
-# ============================================================
+# =========================================================
 
-def money(value):
-    """Convert a value into a safe Decimal amount."""
-    try:
-        return Decimal(str(value)).quantize(Decimal("0.01"))
-    except (InvalidOperation, TypeError, ValueError):
-        return Decimal("0.00")
+def money(amount):
+    return f"Rs. {float(amount):,.2f}"
 
 
-def money_text(value):
-    return f"Rs. {money(value):,.2f}"
-
-
-def get_current_datetime():
-    return datetime.now(PKT)
-
-
-def fetch_products():
-    response = (
+def get_products():
+    result = (
         supabase.table("products")
         .select("*")
         .order("name")
         .execute()
     )
-    return response.data or []
+    return result.data or []
 
 
-def fetch_sales(limit=500):
-    response = (
+def get_sales():
+    result = (
         supabase.table("sales")
         .select("*")
         .order("created_at", desc=True)
-        .limit(limit)
+        .limit(1000)
         .execute()
     )
-    return response.data or []
+    return result.data or []
 
 
-def calculate_cart_total():
-    total = Decimal("0.00")
-    quantity = 0
+def get_product_price(product, price_type):
 
-    for item in st.session_state["cart_items"]:
-        total += money(item["price"]) * int(item["quantity"])
-        quantity += int(item["quantity"])
+    if price_type == "Retail":
+        value = product.get("retail_price")
 
-    return total.quantize(Decimal("0.01")), quantity
+        # Use old price as a fallback for existing products
+        if value is None:
+            value = product.get("price")
+
+    else:
+        value = product.get("wholesale_price")
+
+    if value is None:
+        return None
+
+    return float(value)
 
 
-def create_receipt_text(receipt):
-    """Generate a neatly formatted text receipt."""
+def build_receipt(sale):
 
-    width = RECEIPT_WIDTH
+    lines = []
 
-    def line():
-        return "-" * width
+    lines.append("          AL REHMAN TRADERS")
+    lines.append("               CASH RECEIPT")
+    lines.append("=" * 38)
 
-    def center(text):
-        return str(text).center(width)
+    lines.append(f"Date: {sale['sale_date']}")
+    lines.append(f"Time: {sale['sale_time']}")
+    lines.append(f"Receipt No: {sale['receipt_number']}")
+    lines.append(f"Billing Type: {sale['price_type']}")
 
-    receipt_lines = []
+    lines.append("-" * 38)
 
-    receipt_lines.append(center(STORE_NAME))
-    receipt_lines.append(center("CASH RECEIPT"))
-    receipt_lines.append(line())
+    for item in sale["items"]:
 
-    date_text = receipt["sale_date"]
-    time_text = receipt["sale_time"]
+        lines.append(item["name"])
 
-    receipt_lines.append(
-        f"Date: {date_text:<16} Time: {time_text}"
-    )
-
-    receipt_lines.append(
-        f"Receipt No: {receipt['receipt_number']}"
-    )
-
-    receipt_lines.append(line())
-    receipt_lines.append("ITEM DETAILS")
-    receipt_lines.append(line())
-
-    for item in receipt["items"]:
-        name = str(item["name"])
-
-        for wrapped_name in textwrap.wrap(name, width=width):
-            receipt_lines.append(wrapped_name)
-
-        quantity = int(item["quantity"])
-        price = money(item["price"])
-        total = money(item["total"])
-
-        detail = (
-            f"  {quantity} x {money_text(price)}"
+        lines.append(
+            f"{item['quantity']} x "
+            f"{money(item['unit_price'])} = "
+            f"{money(item['line_total'])}"
         )
 
-        amount = money_text(total)
+    lines.append("-" * 38)
 
-        spaces = max(1, width - len(detail) - len(amount))
-
-        receipt_lines.append(
-            detail + (" " * spaces) + amount
-        )
-
-    receipt_lines.append(line())
-    receipt_lines.append(
-        f"Total Quantity: {receipt['total_quantity']}"
+    lines.append(
+        f"Total Quantity: {sale['total_quantity']}"
     )
 
-    receipt_lines.append("")
-    receipt_lines.append(
-        f"Net Amount:       {money_text(receipt['net_amount'])}"
-    )
-    receipt_lines.append(
-        f"Received Amount:  {money_text(receipt['received_amount'])}"
-    )
-    receipt_lines.append(
-        f"Change:           {money_text(receipt['change_amount'])}"
+    lines.append("")
+
+    lines.append(
+        f"Net Amount: {money(sale['net_amount'])}"
     )
 
-    receipt_lines.append(
-        f"Payment: {receipt['payment_method']}"
+    lines.append(
+        f"Received: {money(sale['received_amount'])}"
     )
 
-    receipt_lines.append(line())
-    receipt_lines.append(center("Thank You for Shopping!"))
-    receipt_lines.append(
-        center("Hoping to see you again soon!")
-    )
-    receipt_lines.append(line())
-
-    return "\n".join(receipt_lines)
-
-
-def create_receipt_number(now):
-    return (
-        f"AS-{now.strftime('%Y%m%d-%H%M%S')}-"
-        f"{secrets.token_hex(2).upper()}"
+    lines.append(
+        f"Change: {money(sale['change_amount'])}"
     )
 
+    lines.append("")
 
-def get_sale_items(sale):
-    """Safely read items stored in the Supabase JSONB column."""
-    items = sale.get("items", [])
+    lines.append(
+        f"Payment Method: {sale['payment_method']}"
+    )
 
-    if isinstance(items, str):
-        try:
-            items = json.loads(items)
-        except json.JSONDecodeError:
-            return []
+    lines.append("=" * 38)
+    lines.append("")
+    lines.append("       Thank You for Shopping!")
+    lines.append("   Hoping to see you again soon!")
 
-    return items if isinstance(items, list) else []
-
-
-# ============================================================
-# LOAD PRODUCTS
-# ============================================================
-
-try:
-    products = fetch_products()
-
-except Exception as error:
-    st.error("Could not load products from Supabase.")
-    st.caption(str(error))
-    st.stop()
+    return "\n".join(lines)
 
 
-# ============================================================
-# SIDEBAR
-# ============================================================
+# =========================================================
+# HEADER
+# =========================================================
 
-with st.sidebar:
-    st.title("🛒 Aimy's Store")
-    st.caption("Supermarket Billing System")
+st.markdown(
+    '<div class="main-title">🛒 AL REHMAN TRADERS</div>',
+    unsafe_allow_html=True
+)
 
-    st.divider()
-
-    st.markdown("### Store Information")
-    st.write("**Currency:** Pakistani Rupees (PKR)")
-    st.write("**Timezone:** Pakistan Standard Time")
-
-    st.divider()
-
-    st.caption("Powered by Streamlit and Supabase")
-
-
-# ============================================================
-# MAIN HEADER
-# ============================================================
-
-st.title("🛒 Aimy's Store")
-st.caption("Smart billing, product management and sales tracking.")
-
-st.divider()
-
-
-# ============================================================
-# MAIN TABS
-# ============================================================
-
-billing_tab, products_tab, reports_tab = st.tabs(
-    [
-        "🧾 Billing",
-        "📦 Product Management",
-        "📊 Sales & Reports"
-    ]
+st.markdown(
+    '<div class="subtitle">'
+    'Supermarket Billing and Management System'
+    '</div>',
+    unsafe_allow_html=True
 )
 
 
-# ============================================================
-# TAB 1: BILLING
-# ============================================================
+# =========================================================
+# MAIN TABS
+# =========================================================
+
+billing_tab, product_tab, reports_tab = st.tabs([
+    "🧾 Billing",
+    "📦 Product Management",
+    "📊 Sales & Reports"
+])
+
+
+# =========================================================
+# BILLING SECTION
+# =========================================================
 
 with billing_tab:
 
-    # --------------------------------------------------------
-    # SHOW COMPLETED RECEIPT
-    # --------------------------------------------------------
-
-    if st.session_state["current_receipt"] is not None:
-
-        receipt = st.session_state["current_receipt"]
-
-        st.success("Sale completed successfully!")
-
-        st.subheader("Generated Receipt")
-
-        receipt_text = create_receipt_text(receipt)
-
-        st.code(receipt_text, language=None)
-
-        st.download_button(
-            label="⬇️ Download Receipt",
-            data=receipt_text,
-            file_name=f"{receipt['receipt_number']}.txt",
-            mime="text/plain",
-            use_container_width=True
-        )
-
-        if st.button(
-            "➕ Start New Sale",
-            use_container_width=True
-        ):
-            st.session_state["current_receipt"] = None
-            st.session_state["cart_items"] = []
-            st.rerun()
-
-    else:
-
-        # ----------------------------------------------------
-        # PRODUCT SELECTION
-        # ----------------------------------------------------
-
-        st.subheader("Add Items")
-
-        if not products:
-            st.warning(
-                "Your product catalogue is empty. "
-                "Go to Product Management and add your products first."
-            )
-
-        else:
-
-            product_names = [
-                product["name"] for product in products
-            ]
-
-            with st.form("add_product_form"):
-
-                selected_name = st.selectbox(
-                    "Select Product",
-                    options=product_names
-                )
-
-                selected_product = next(
-                    product for product in products
-                    if product["name"] == selected_name
-                )
-
-                st.info(
-                    f"Product Price: {money_text(selected_product['price'])}"
-                )
-
-                quantity = st.number_input(
-                    "Quantity",
-                    min_value=1,
-                    value=1,
-                    step=1
-                )
-
-                add_item = st.form_submit_button(
-                    "➕ Add to Cart",
-                    use_container_width=True
-                )
-
-                if add_item:
-
-                    existing_item = next(
-                        (
-                            item for item in st.session_state["cart_items"]
-                            if item["product_id"] == selected_product["id"]
-                        ),
-                        None
-                    )
-
-                    if existing_item:
-                        existing_item["quantity"] += int(quantity)
-
-                    else:
-                        st.session_state["cart_items"].append(
-                            {
-                                "product_id": selected_product["id"],
-                                "name": selected_product["name"],
-                                "price": float(money(selected_product["price"])),
-                                "quantity": int(quantity)
-                            }
-                        )
-
-                    st.rerun()
-
-        st.divider()
-
-        # ----------------------------------------------------
-        # SHOPPING CART
-        # ----------------------------------------------------
-
-        st.subheader("Current Bill")
-
-        cart = st.session_state["cart_items"]
-
-        if not cart:
-
-            st.info("No products added yet. Select products above.")
-
-        else:
-
-            for index, item in enumerate(cart):
-
-                col1, col2, col3, col4 = st.columns(
-                    [3, 1, 2, 1]
-                )
-
-                with col1:
-                    st.write(f"**{item['name']}**")
-
-                with col2:
-                    st.write(f"Qty: {item['quantity']}")
-
-                with col3:
-                    item_total = (
-                        money(item["price"]) *
-                        int(item["quantity"])
-                    )
-                    st.write(money_text(item_total))
-
-                with col4:
-                    if st.button(
-                        "🗑️",
-                        key=f"remove_cart_{index}",
-                        help="Remove this product"
-                    ):
-                        st.session_state["cart_items"].pop(index)
-                        st.rerun()
-
-            st.divider()
-
-            net_amount, total_quantity = calculate_cart_total()
-
-            col1, col2 = st.columns(2)
-
-            with col1:
-                st.metric(
-                    "Total Quantity",
-                    total_quantity
-                )
-
-            with col2:
-                st.metric(
-                    "Net Amount",
-                    money_text(net_amount)
-                )
-
-            if st.button(
-                "Clear Entire Cart",
-                use_container_width=True
-            ):
-                st.session_state["cart_items"] = []
-                st.rerun()
-
-            st.divider()
-
-            # ------------------------------------------------
-            # PAYMENT SECTION
-            # ------------------------------------------------
-
-            st.subheader("Payment Details")
-
-            payment_method = st.radio(
-                "Select Payment Method",
-                ["Cash", "Card"],
-                horizontal=True,
-                key=f"payment_method_{st.session_state['sale_cycle']}"
-            )
-
-            received_amount = net_amount
-            change_amount = Decimal("0.00")
-            card_confirmed = False
-
-            if payment_method == "Cash":
-
-                received_amount = st.number_input(
-                    "Amount Received (Rs.)",
-                    min_value=0.0,
-                    value=float(net_amount),
-                    step=100.0,
-                    format="%.2f",
-                    key=f"cash_received_{st.session_state['sale_cycle']}"
-                )
-
-                received_decimal = money(received_amount)
-
-                change_amount = (
-                    received_decimal - net_amount
-                ).quantize(Decimal("0.01"))
-
-                if received_decimal < net_amount:
-                    st.error(
-                        f"Insufficient amount. "
-                        f"Remaining: {money_text(net_amount - received_decimal)}"
-                    )
-                else:
-                    st.success(
-                        f"Change to return: {money_text(change_amount)}"
-                    )
-
-            else:
-
-                st.info(
-                    "Complete the card payment using your external "
-                    "card terminal or payment service."
-                )
-
-                card_confirmed = st.checkbox(
-                    "I confirm that the card payment was successfully completed.",
-                    key=f"card_confirm_{st.session_state['sale_cycle']}"
-                )
-
-                received_amount = float(net_amount)
-                change_amount = Decimal("0.00")
-
-            st.divider()
-
-            # ------------------------------------------------
-            # COMPLETE SALE
-            # ------------------------------------------------
-
-            can_complete_sale = (
-                payment_method == "Cash"
-                and money(received_amount) >= net_amount
-            ) or (
-                payment_method == "Card"
-                and card_confirmed
-            )
-
-            if st.button(
-                "✅ Complete Sale & Generate Receipt",
-                type="primary",
-                use_container_width=True,
-                disabled=not can_complete_sale
-            ):
-
-                now = get_current_datetime()
-
-                receipt_number = create_receipt_number(now)
-
-                sale_items = []
-
-                for item in st.session_state["cart_items"]:
-
-                    price = money(item["price"])
-                    qty = int(item["quantity"])
-                    item_total = price * qty
-
-                    sale_items.append(
-                        {
-                            "name": item["name"],
-                            "price": float(price),
-                            "quantity": qty,
-                            "total": float(item_total)
-                        }
-                    )
-
-                sale_data = {
-                    "receipt_number": receipt_number,
-                    "sale_date": now.date().isoformat(),
-                    "sale_time": now.time().replace(
-                        microsecond=0
-                    ).isoformat(),
-                    "items": sale_items,
-                    "total_quantity": total_quantity,
-                    "net_amount": float(net_amount),
-                    "payment_method": payment_method,
-                    "received_amount": float(money(received_amount)),
-                    "change_amount": float(change_amount)
-                }
-
-                try:
-
-                    supabase.table("sales").insert(
-                        sale_data
-                    ).execute()
-
-                    st.session_state["current_receipt"] = sale_data
-                    st.session_state["cart_items"] = []
-                    st.session_state["sale_cycle"] += 1
-
-                    st.rerun()
-
-                except Exception as error:
-
-                    st.error(
-                        "The sale could not be saved. "
-                        "Please check your internet connection and try again."
-                    )
-
-                    st.caption(str(error))
-
-
-# ============================================================
-# TAB 2: PRODUCT MANAGEMENT
-# ============================================================
-
-with products_tab:
-
-    st.subheader("Product Catalogue")
-
-    st.write(
-        "Add products and prices here. "
-        "Saved products will automatically appear in the Billing dropdown."
-    )
-
-    # --------------------------------------------------------
-    # ADD NEW PRODUCT
-    # --------------------------------------------------------
-
-    st.markdown("### Add New Product")
-
-    with st.form("add_new_product_form"):
-
-        new_product_name = st.text_input(
-            "Product Name",
-            placeholder="e.g. Milk 1 Litre"
-        )
-
-        new_product_price = st.number_input(
-            "Product Price (Rs.)",
-            min_value=0.01,
-            value=100.00,
-            step=10.0,
-            format="%.2f"
-        )
-
-        add_product_button = st.form_submit_button(
-            "Save Product",
-            use_container_width=True
-        )
-
-        if add_product_button:
-
-            product_name = new_product_name.strip()
-
-            if not product_name:
-                st.error("Please enter a product name.")
-
-            else:
-
-                try:
-
-                    supabase.table("products").insert(
-                        {
-                            "name": product_name,
-                            "price": float(money(new_product_price))
-                        }
-                    ).execute()
-
-                    st.success(
-                        f"{product_name} added successfully!"
-                    )
-
-                    st.rerun()
-
-                except Exception as error:
-
-                    st.error(
-                        "Could not add the product. "
-                        "Check whether the product already exists."
-                    )
-
-                    st.caption(str(error))
-
-    st.divider()
-
-    # --------------------------------------------------------
-    # EXISTING PRODUCTS
-    # --------------------------------------------------------
-
-    st.markdown("### Saved Products")
+    st.subheader("New Customer Bill")
 
     try:
-        products = fetch_products()
+        products = get_products()
 
     except Exception as error:
-        st.error("Could not retrieve the product catalogue.")
+        st.error("Could not load products from Supabase.")
         st.caption(str(error))
         products = []
 
+    # -----------------------------------------------------
+    # RETAIL / WHOLESALE SELECTION
+    # -----------------------------------------------------
+
+    st.markdown("### Select Billing Type")
+
+    price_type = st.selectbox(
+        "Choose price category",
+        ["Retail", "Wholesale"],
+        key="billing_type"
+    )
+
+    st.info(
+        f"Current billing mode: {price_type}. "
+        "The selected price category will apply to new items."
+    )
+
+    st.divider()
+
+    # -----------------------------------------------------
+    # ADD PRODUCTS
+    # -----------------------------------------------------
+
+    st.markdown("### Add Products")
+
     if products:
-
-        product_display = [
-            {
-                "Product": product["name"],
-                "Price": money_text(product["price"])
-            }
-            for product in products
-        ]
-
-        st.dataframe(
-            product_display,
-            use_container_width=True,
-            hide_index=True
-        )
-
-        st.divider()
-
-        # ----------------------------------------------------
-        # EDIT PRODUCT
-        # ----------------------------------------------------
-
-        st.markdown("### Edit Product")
 
         product_names = [
             product["name"] for product in products
         ]
 
-        edit_name = st.selectbox(
-            "Choose Product to Edit",
-            options=product_names,
-            key="edit_product_selection"
+        selected_name = st.selectbox(
+            "Select Product",
+            product_names,
+            key="billing_product"
         )
 
-        selected_edit_product = next(
+        selected_product = next(
             product for product in products
-            if product["name"] == edit_name
+            if product["name"] == selected_name
         )
 
-        with st.form(
-            f"edit_product_form_{selected_edit_product['id']}"
-        ):
+        selected_price = get_product_price(
+            selected_product,
+            price_type
+        )
 
-            edited_name = st.text_input(
-                "Product Name",
-                value=selected_edit_product["name"]
+        if selected_price is None:
+
+            st.error(
+                f"The {price_type} price for {selected_name} "
+                "has not been entered. Please update it "
+                "in Product Management."
             )
 
-            edited_price = st.number_input(
-                "Product Price (Rs.)",
-                min_value=0.01,
-                value=float(selected_edit_product["price"]),
-                step=10.0,
-                format="%.2f"
+        else:
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+                st.metric(
+                    "Selected Product",
+                    selected_name
+                )
+
+            with col2:
+                st.metric(
+                    f"{price_type} Price",
+                    money(selected_price)
+                )
+
+            quantity = st.number_input(
+                "Enter Quantity",
+                min_value=1,
+                value=1,
+                step=1,
+                key="billing_quantity"
             )
 
-            update_button = st.form_submit_button(
-                "Update Product",
+            if st.button(
+                "➕ Add Item to Bill",
                 use_container_width=True
-            )
+            ):
 
-            if update_button:
+                st.session_state["cart_items"].append({
+                    "name": selected_name,
+                    "quantity": int(quantity),
+                    "unit_price": selected_price,
+                    "line_total": selected_price * int(quantity),
+                    "price_type": price_type
+                })
 
-                updated_name = edited_name.strip()
+                st.session_state["current_receipt"] = None
 
-                if not updated_name:
-                    st.error("Product name cannot be empty.")
+                st.success("Product added to bill.")
+                st.rerun()
 
-                else:
+    else:
 
-                    try:
+        st.warning(
+            "No products found. Add products in Product Management."
+        )
 
-                        supabase.table("products").update(
-                            {
-                                "name": updated_name,
-                                "price": float(money(edited_price))
-                            }
-                        ).eq(
-                            "id",
-                            selected_edit_product["id"]
-                        ).execute()
+    st.divider()
 
-                        st.success("Product updated successfully!")
-                        st.rerun()
+    # -----------------------------------------------------
+    # CURRENT BILL
+    # -----------------------------------------------------
 
-                    except Exception as error:
+    st.markdown("### Current Bill")
 
-                        st.error(
-                            "Could not update the product. "
-                            "The new name may already exist."
-                        )
+    cart = st.session_state["cart_items"]
 
-                        st.caption(str(error))
+    if cart:
+
+        total_quantity = sum(
+            item["quantity"] for item in cart
+        )
+
+        net_amount = sum(
+            item["line_total"] for item in cart
+        )
+
+        for index, item in enumerate(cart):
+
+            col1, col2, col3, col4 = st.columns([3, 1, 2, 1])
+
+            with col1:
+                st.write(f"**{item['name']}**")
+
+            with col2:
+                st.write(f"Qty: {item['quantity']}")
+
+            with col3:
+                st.write(money(item["line_total"]))
+
+            with col4:
+
+                if st.button(
+                    "🗑️",
+                    key=f"remove_item_{index}"
+                ):
+
+                    st.session_state["cart_items"].pop(index)
+                    st.rerun()
 
         st.divider()
 
-        # ----------------------------------------------------
-        # DELETE PRODUCT
-        # ----------------------------------------------------
+        col1, col2 = st.columns(2)
 
-        st.markdown("### Delete Product")
+        with col1:
+            st.metric(
+                "Total Quantity",
+                total_quantity
+            )
 
-        delete_name = st.selectbox(
-            "Choose Product to Delete",
-            options=product_names,
-            key="delete_product_selection"
+        with col2:
+            st.metric(
+                "Net Amount",
+                money(net_amount)
+            )
+
+        st.divider()
+
+        # -------------------------------------------------
+        # PAYMENT
+        # -------------------------------------------------
+
+        st.markdown("### Payment Details")
+
+        payment_method = st.radio(
+            "Select Payment Method",
+            ["Cash", "Card"],
+            horizontal=True,
+            key="payment_method"
         )
 
-        selected_delete_product = next(
-            product for product in products
-            if product["name"] == delete_name
-        )
+        if payment_method == "Cash":
 
-        confirm_delete = st.checkbox(
-            f"I want to delete {delete_name}.",
-            key=f"confirm_delete_{selected_delete_product['id']}"
-        )
+            received_amount = st.number_input(
+                "Cash Received (Rs.)",
+                min_value=0.0,
+                value=float(net_amount),
+                step=100.0,
+                format="%.2f"
+            )
+
+            change_amount = received_amount - net_amount
+
+            if received_amount < net_amount:
+
+                st.warning(
+                    "Received amount is less than the bill."
+                )
+
+                payment_confirmed = False
+
+            else:
+
+                st.metric(
+                    "Change to Return",
+                    money(change_amount)
+                )
+
+                payment_confirmed = True
+
+        else:
+
+            st.info(
+                "Complete the card payment using your authorized "
+                "payment terminal or payment gateway. "
+                "Do not enter card numbers or PINs into this app."
+            )
+
+            payment_confirmed = st.checkbox(
+                "I confirm that card payment was successfully completed."
+            )
+
+            received_amount = net_amount
+            change_amount = 0.0
+
+        # -------------------------------------------------
+        # COMPLETE SALE
+        # -------------------------------------------------
 
         if st.button(
-            "🗑️ Delete Selected Product",
-            disabled=not confirm_delete,
-            use_container_width=True
+            "✅ Complete Sale",
+            use_container_width=True,
+            disabled=not payment_confirmed
         ):
+
+            now = datetime.now(TIMEZONE)
+
+            receipt_number = (
+                "ART-"
+                + now.strftime("%Y%m%d")
+                + "-"
+                + uuid.uuid4().hex[:6].upper()
+            )
+
+            sale = {
+                "receipt_number": receipt_number,
+                "sale_date": now.strftime("%Y-%m-%d"),
+                "sale_time": now.strftime("%H:%M:%S"),
+                "price_type": price_type,
+                "items": cart,
+                "total_quantity": int(total_quantity),
+                "net_amount": float(net_amount),
+                "payment_method": payment_method,
+                "received_amount": float(received_amount),
+                "change_amount": float(change_amount)
+            }
 
             try:
 
-                supabase.table("products").delete().eq(
-                    "id",
-                    selected_delete_product["id"]
-                ).execute()
+                supabase.table("sales").insert(sale).execute()
 
-                st.success("Product deleted successfully!")
+                st.session_state["current_receipt"] = sale
+                st.session_state["cart_items"] = []
+
+                st.success("Sale saved successfully!")
                 st.rerun()
 
             except Exception as error:
 
-                st.error("Could not delete the product.")
+                st.error("Could not save the sale.")
                 st.caption(str(error))
-
-        st.caption(
-            "Deleting a product does not remove it from previously saved receipts."
-        )
 
     else:
 
-        st.info("No products have been added yet.")
+        st.info("Your bill is currently empty.")
+
+    # -----------------------------------------------------
+    # COMPLETED RECEIPT
+    # -----------------------------------------------------
+
+    if st.session_state["current_receipt"]:
+
+        st.divider()
+
+        st.subheader("Completed Receipt")
+
+        receipt_text = build_receipt(
+            st.session_state["current_receipt"]
+        )
+
+        st.code(receipt_text, language=None)
+
+        st.download_button(
+            "⬇️ Download Receipt",
+            data=receipt_text,
+            file_name=(
+                st.session_state["current_receipt"]["receipt_number"]
+                + ".txt"
+            ),
+            mime="text/plain",
+            use_container_width=True
+        )
+
+    if st.button("Clear Current Bill"):
+
+        st.session_state["cart_items"] = []
+        st.session_state["current_receipt"] = None
+
+        st.rerun()
 
 
-# ============================================================
-# TAB 3: SALES AND REPORTS
-# ============================================================
+# =========================================================
+# PRODUCT MANAGEMENT
+# =========================================================
 
-with reports_tab:
+with product_tab:
 
-    st.subheader("Sales Dashboard")
+    st.subheader("Product Management")
 
-    today = get_current_datetime().date()
+    st.write(
+        "Add products and maintain separate retail "
+        "and wholesale prices."
+    )
+
+    # -----------------------------------------------------
+    # ADD PRODUCT
+    # -----------------------------------------------------
+
+    with st.form("add_product_form"):
+
+        st.markdown("### Add New Product")
+
+        new_name = st.text_input(
+            "Product Name"
+        )
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            new_retail = st.number_input(
+                "Retail Price (Rs.)",
+                min_value=0.01,
+                value=1.0,
+                step=1.0
+            )
+
+        with col2:
+
+            new_wholesale = st.number_input(
+                "Wholesale Price (Rs.)",
+                min_value=0.01,
+                value=1.0,
+                step=1.0
+            )
+
+        add_button = st.form_submit_button(
+            "➕ Add Product",
+            use_container_width=True
+        )
+
+        if add_button:
+
+            if not new_name.strip():
+
+                st.error("Please enter a product name.")
+
+            elif new_retail <= 0 or new_wholesale <= 0:
+
+                st.error("Both prices must be greater than zero.")
+
+            else:
+
+                try:
+
+                    supabase.table("products").insert({
+                        "name": new_name.strip(),
+                        "price": new_retail,
+                        "retail_price": new_retail,
+                        "wholesale_price": new_wholesale
+                    }).execute()
+
+                    st.success("Product added successfully!")
+                    st.rerun()
+
+                except Exception as error:
+
+                    st.error("Could not add product.")
+                    st.caption(str(error))
+
+    st.divider()
+
+    # -----------------------------------------------------
+    # EXISTING PRODUCTS
+    # -----------------------------------------------------
+
+    st.markdown("### Existing Products")
 
     try:
 
-        all_sales = fetch_sales(limit=500)
-
-        today_response = (
-            supabase.table("sales")
-            .select("*")
-            .eq("sale_date", today.isoformat())
-            .order("created_at", desc=True)
-            .execute()
-        )
-
-        today_sales = today_response.data or []
+        products = get_products()
 
     except Exception as error:
 
-        st.error("Could not load sales records from Supabase.")
+        st.error("Could not load products.")
         st.caption(str(error))
+        products = []
 
-        all_sales = []
-        today_sales = []
+    if products:
 
-    # --------------------------------------------------------
-    # DAILY REPORT
-    # --------------------------------------------------------
+        for product in products:
 
-    st.markdown("### Today's Report")
+            retail_value = (
+                product.get("retail_price")
+                if product.get("retail_price") is not None
+                else product.get("price")
+            )
 
-    today_total = sum(
-        (money(sale["net_amount"]) for sale in today_sales),
-        Decimal("0.00")
-    )
+            wholesale_value = product.get("wholesale_price")
 
-    cash_total = sum(
-        (
-            money(sale["net_amount"])
-            for sale in today_sales
-            if sale["payment_method"] == "Cash"
-        ),
-        Decimal("0.00")
-    )
-
-    card_total = sum(
-        (
-            money(sale["net_amount"])
-            for sale in today_sales
-            if sale["payment_method"] == "Card"
-        ),
-        Decimal("0.00")
-    )
-
-    today_quantity = sum(
-        int(sale.get("total_quantity", 0))
-        for sale in today_sales
-    )
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    with col1:
-        st.metric(
-            "Total Sales",
-            money_text(today_total)
-        )
-
-    with col2:
-        st.metric(
-            "Cash Sales",
-            money_text(cash_total)
-        )
-
-    with col3:
-        st.metric(
-            "Card Sales",
-            money_text(card_total)
-        )
-
-    with col4:
-        st.metric(
-            "Transactions",
-            len(today_sales)
-        )
-
-    st.caption(
-        f"Total items sold today: {today_quantity}"
-    )
-
-    st.divider()
-
-    # --------------------------------------------------------
-    # TODAY'S TRANSACTIONS
-    # --------------------------------------------------------
-
-    st.markdown("### Today's Transactions")
-
-    if today_sales:
-
-        for sale in today_sales:
-
-            with st.expander(
-                f"{sale['receipt_number']} | "
-                f"{money_text(sale['net_amount'])} | "
-                f"{sale['payment_method']}"
-            ):
+            with st.expander(product["name"]):
 
                 st.write(
-                    f"**Date:** {sale['sale_date']}"
+                    "Retail Price:",
+                    money(retail_value or 0)
                 )
 
                 st.write(
-                    f"**Time:** {sale['sale_time']}"
+                    "Wholesale Price:",
+                    money(wholesale_value or 0)
                 )
 
-                st.write(
-                    f"**Total Quantity:** {sale['total_quantity']}"
-                )
+                with st.form(
+                    f"edit_product_{product['id']}"
+                ):
 
-                for item in get_sale_items(sale):
-
-                    st.write(
-                        f"- {item['name']} | "
-                        f"Qty: {item['quantity']} | "
-                        f"{money_text(item['total'])}"
+                    edit_retail = st.number_input(
+                        "Update Retail Price",
+                        min_value=0.01,
+                        value=float(retail_value or 1),
+                        step=1.0
                     )
 
-                st.write(
-                    f"**Net Amount:** {money_text(sale['net_amount'])}"
-                )
+                    edit_wholesale = st.number_input(
+                        "Update Wholesale Price",
+                        min_value=0.01,
+                        value=float(wholesale_value or 1),
+                        step=1.0
+                    )
 
-                st.write(
-                    f"**Received:** {money_text(sale['received_amount'])}"
-                )
+                    update_button = st.form_submit_button(
+                        "Save Price Changes"
+                    )
 
-                st.write(
-                    f"**Change:** {money_text(sale['change_amount'])}"
-                )
+                    if update_button:
+
+                        try:
+
+                            supabase.table("products").update({
+                                "price": edit_retail,
+                                "retail_price": edit_retail,
+                                "wholesale_price": edit_wholesale
+                            }).eq(
+                                "id", product["id"]
+                            ).execute()
+
+                            st.success("Product prices updated.")
+                            st.rerun()
+
+                        except Exception as error:
+
+                            st.error("Could not update product.")
+                            st.caption(str(error))
+
+                if st.button(
+                    "🗑️ Delete Product",
+                    key=f"delete_product_{product['id']}"
+                ):
+
+                    try:
+
+                        supabase.table("products").delete().eq(
+                            "id", product["id"]
+                        ).execute()
+
+                        st.success("Product deleted.")
+                        st.rerun()
+
+                    except Exception as error:
+
+                        st.error("Could not delete product.")
+                        st.caption(str(error))
 
     else:
 
-        st.info("No sales recorded today.")
+        st.info("No products available.")
 
-    st.divider()
 
-    # --------------------------------------------------------
-    # COMPLETE SALES HISTORY
-    # --------------------------------------------------------
+# =========================================================
+# SALES AND REPORTS
+# =========================================================
 
-    st.markdown("### Sales History")
+with reports_tab:
 
-    if all_sales:
+    st.subheader("Sales History and Reports")
 
-        history_rows = []
+    try:
 
-        for sale in all_sales:
+        sales = get_sales()
 
-            history_rows.append(
-                {
-                    "Receipt Number": sale["receipt_number"],
-                    "Date": sale["sale_date"],
-                    "Time": sale["sale_time"],
-                    "Quantity": sale["total_quantity"],
-                    "Net Amount (Rs.)": float(
-                        money(sale["net_amount"])
-                    ),
-                    "Payment Method": sale["payment_method"],
-                    "Received (Rs.)": float(
-                        money(sale["received_amount"])
-                    ),
-                    "Change (Rs.)": float(
-                        money(sale["change_amount"])
-                    )
-                }
+    except Exception as error:
+
+        st.error("Could not load sales history.")
+        st.caption(str(error))
+        sales = []
+
+    if sales:
+
+        today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+
+        today_sales = [
+            sale for sale in sales
+            if sale["sale_date"] == today
+        ]
+
+        today_total = sum(
+            float(sale["net_amount"])
+            for sale in today_sales
+        )
+
+        cash_total = sum(
+            float(sale["net_amount"])
+            for sale in today_sales
+            if sale["payment_method"] == "Cash"
+        )
+
+        card_total = sum(
+            float(sale["net_amount"])
+            for sale in today_sales
+            if sale["payment_method"] == "Card"
+        )
+
+        col1, col2, col3 = st.columns(3)
+
+        with col1:
+            st.metric(
+                "Today's Sales",
+                money(today_total)
             )
 
-        st.dataframe(
-            history_rows,
-            use_container_width=True,
-            hide_index=True
+        with col2:
+            st.metric(
+                "Cash Sales",
+                money(cash_total)
+            )
+
+        with col3:
+            st.metric(
+                "Card Sales",
+                money(card_total)
+            )
+
+        st.write(
+            f"Today's Transactions: **{len(today_sales)}**"
         )
 
-        st.caption(
-            "The history display shows the latest 500 transactions."
-        )
+        st.divider()
 
-        # ----------------------------------------------------
-        # CSV BACKUP
-        # ----------------------------------------------------
+        st.markdown("### Sales History")
+
+        for sale in sales:
+
+            with st.expander(
+                f"{sale['receipt_number']} | "
+                f"{sale['sale_date']} | "
+                f"{money(sale['net_amount'])}"
+            ):
+
+                st.write(
+                    "Billing Type:",
+                    sale.get("price_type", "Retail")
+                )
+
+                st.write(
+                    "Payment Method:",
+                    sale["payment_method"]
+                )
+
+                st.write(
+                    "Total Quantity:",
+                    sale["total_quantity"]
+                )
+
+                st.write(
+                    "Received:",
+                    money(sale["received_amount"])
+                )
+
+                st.write(
+                    "Change:",
+                    money(sale["change_amount"])
+                )
+
+                st.markdown("**Products purchased**")
+
+                for item in sale["items"]:
+
+                    st.write(
+                        f"{item['name']} | "
+                        f"Quantity: {item['quantity']} | "
+                        f"Total: {money(item['line_total'])}"
+                    )
+
+        # -------------------------------------------------
+        # DOWNLOAD SALES HISTORY
+        # -------------------------------------------------
 
         csv_buffer = io.StringIO()
 
-        csv_columns = [
+        writer = csv.writer(csv_buffer)
+
+        writer.writerow([
             "Receipt Number",
             "Date",
             "Time",
-            "Items",
-            "Quantity",
-            "Net Amount",
+            "Billing Type",
             "Payment Method",
+            "Total Quantity",
+            "Net Amount",
             "Received Amount",
-            "Change"
-        ]
+            "Change Amount"
+        ])
 
-        writer = csv.DictWriter(
-            csv_buffer,
-            fieldnames=csv_columns
-        )
+        for sale in sales:
 
-        writer.writeheader()
-
-        for sale in all_sales:
-
-            writer.writerow(
-                {
-                    "Receipt Number": sale["receipt_number"],
-                    "Date": sale["sale_date"],
-                    "Time": sale["sale_time"],
-                    "Items": json.dumps(
-                        get_sale_items(sale),
-                        ensure_ascii=False
-                    ),
-                    "Quantity": sale["total_quantity"],
-                    "Net Amount": sale["net_amount"],
-                    "Payment Method": sale["payment_method"],
-                    "Received Amount": sale["received_amount"],
-                    "Change": sale["change_amount"]
-                }
-            )
+            writer.writerow([
+                sale["receipt_number"],
+                sale["sale_date"],
+                sale["sale_time"],
+                sale.get("price_type", "Retail"),
+                sale["payment_method"],
+                sale["total_quantity"],
+                sale["net_amount"],
+                sale["received_amount"],
+                sale["change_amount"]
+            ])
 
         st.download_button(
-            "⬇️ Download Sales History (CSV)",
-            data=csv_buffer.getvalue().encode("utf-8-sig"),
-            file_name=f"aimys_store_sales_{today.isoformat()}.csv",
+            "⬇️ Download Sales History CSV",
+            data=csv_buffer.getvalue(),
+            file_name="al_rehman_traders_sales.csv",
             mime="text/csv",
             use_container_width=True
         )
 
     else:
 
-        st.info("No sales history is available yet.")
-
-
-# ============================================================
-# FOOTER
-# ============================================================
-
-st.divider()
-
-st.caption(
-    "© Aimy's Store | Billing and Sales Management System"
-)
+        st.info("No sales have been recorded yet.")
